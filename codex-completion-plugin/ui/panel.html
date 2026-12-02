@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>完工提醒</title>
+  <style>/* stylesheet */</style>
+</head>
+<body>
+  <main class="panel">
+    <header class="masthead">
+      <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      <div class="masthead-copy">
+        <h1>完工提醒</h1>
+        <p id="monitorStatus" aria-live="polite"><span class="signal"></span><span>正在连接本机</span></p>
+      </div>
+      <button id="monitorToggle" class="monitor-button" disabled>开始监控</button>
+    </header>
+
+    <div class="layout">
+      <section class="card chats" aria-labelledby="chatHeading">
+        <div class="section-heading">
+          <h2 id="chatHeading">本机对话</h2>
+          <button id="refresh" class="soft" aria-label="刷新本机对话">↻ 刷新</button>
+        </div>
+        <label class="search">
+          <span class="search-icon" aria-hidden="true"></span>
+          <input type="search" id="search" aria-label="搜索标题、项目或 ID" placeholder="搜索标题、项目或 ID" autocomplete="off">
+        </label>
+        <div class="filters">
+          <label class="filter"><input type="checkbox" id="onlySelected">仅看已选</label>
+          <label class="filter"><input type="checkbox" id="onlyRunning">仅看进行中</label>
+        </div>
+        <div id="chatList" class="chat-list" aria-label="选择要监控的对话"></div>
+        <p id="emptyChats" class="empty" role="status">正在读取本机对话…</p>
+      </section>
+
+      <aside class="aside">
+        <section class="card music" aria-labelledby="musicHeading">
+          <h2 id="musicHeading">提醒音乐</h2>
+          <div class="track">
+            <img width="58" height="58" src="{{vinyl}}" alt="">
+            <div class="track-copy">
+              <p id="musicName">还未选择音乐</p>
+              <p id="audioState" aria-live="polite" hidden></p>
+            </div>
+          </div>
+          <div class="music-actions">
+            <button id="chooseMusic" class="soft choose">选音乐</button>
+            <button id="preview" class="soft" disabled>试听</button>
+            <button id="stopMusic" class="soft" disabled>停止播放</button>
+          </div>
+          <label class="volume">
+            <span>音量</span>
+            <input id="volume" type="range" min="0" max="100" step="1" value="70">
+            <output id="volumeValue" for="volume">70%</output>
+          </label>
+          <label class="loop">
+            <span>循环播放</span>
+            <input id="loop" type="checkbox" role="switch" aria-label="循环播放">
+          </label>
+        </section>
+
+        <section class="card recent" aria-labelledby="recentHeading">
+          <h2 id="recentHeading">最近完成</h2>
+          <div id="activity" class="activity"></div>
+          <p id="emptyActivity" class="empty">暂无完成记录</p>
+        </section>
+      </aside>
+    </div>
+    <p id="feedback" class="feedback" aria-live="polite">正在连接本机提醒程序…</p>
+  </main>
+  <script type="module">/* script */</script>
+</body>
+</html>

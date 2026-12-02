@@ -1,0 +1,7 @@
+**/bin/
+**/obj/
+**/.verify/
+.output/
+*.user
+panel-settings.json
+launch.json
