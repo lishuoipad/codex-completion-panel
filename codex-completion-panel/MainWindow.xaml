@@ -119,6 +119,8 @@
                         <CheckBox x:Name="OnlySelected" Content="仅看已选" Style="{StaticResource FilterToggle}"
                                   Checked="FilterChanged" Unchecked="FilterChanged" Margin="0,0,8,0"/>
                         <CheckBox x:Name="OnlyRunning" Content="仅看进行中" Style="{StaticResource FilterToggle}"
+                                  Checked="FilterChanged" Unchecked="FilterChanged" Margin="0,0,8,0"/>
+                        <CheckBox x:Name="ShowSideChats" Content="显示侧边对话" Style="{StaticResource FilterToggle}"
                                   Checked="FilterChanged" Unchecked="FilterChanged"/>
                     </StackPanel>
                     <Grid Grid.Row="3">

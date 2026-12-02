@@ -2,7 +2,7 @@ using System.IO;
 
 namespace CompletionPanel;
 
-internal sealed record Chat(string Id, string Title, string Project, string Folder, long UpdatedAt, string Status)
+internal sealed record Chat(string Id, string Title, string Project, string Folder, long UpdatedAt, string Status, string? ParentTitle)
 {
     public string Updated => DateTimeOffset.FromUnixTimeMilliseconds(UpdatedAt).ToLocalTime().ToString("MM-dd HH:mm");
 }
@@ -14,13 +14,14 @@ internal sealed record Goal(string Id, string Status, long CreatedAt, long Updat
     public bool Complete => Status is "complete" or "completed";
 }
 
-internal sealed record ChatProgress(string Id, Turn? Latest, Goal? Goal, IReadOnlyList<Turn> Completed, string Status);
+internal sealed record WatchEntry(RolloutTimeline Timeline, long Since);
+internal sealed record ChatProgress(string Id, Turn? Latest, Goal? Goal, IReadOnlyList<Turn> Completed, string Status, WatchEntry Entry);
 
 internal sealed class CodexStore(string home)
 {
     private const string ThreadScope = """
-        archived = 0 AND COALESCE(attached_thread_parent_id, '') = ''
-          AND (source NOT LIKE '{"subagent"%' OR source LIKE '%"thread_spawn"%')
+        chat.archived = 0
+          AND (chat.source NOT LIKE '{"subagent"%' OR chat.source LIKE '%"thread_spawn"%')
         """;
     private readonly Dictionary<string, RolloutTimeline> catalog = new(StringComparer.Ordinal);
 
@@ -41,11 +42,14 @@ internal sealed class CodexStore(string home)
         using var processes = new CodexProcesses(Path.Combine(home, "logs_2.sqlite"));
         using var goalQuery = goals?.Prepare(GoalSql);
         using var query = state.Prepare($"""
-            SELECT id, COALESCE(NULLIF(TRIM(name), ''), NULLIF(TRIM(title), ''), '未命名对话'),
-                   cwd, COALESCE(recency_at_ms, updated_at_ms, updated_at * 1000), rollout_path
-            FROM threads
+            SELECT chat.id, COALESCE(NULLIF(TRIM(chat.name), ''), NULLIF(TRIM(chat.title), ''), '未命名对话'),
+                   chat.cwd, COALESCE(chat.recency_at_ms, chat.updated_at_ms, chat.updated_at * 1000), chat.rollout_path,
+                   chat.attached_thread_parent_id,
+                   COALESCE(NULLIF(TRIM(parent.name), ''), NULLIF(TRIM(parent.title), ''), '')
+            FROM threads AS chat
+            LEFT JOIN threads AS parent ON parent.id = chat.attached_thread_parent_id
             WHERE {ThreadScope}
-            ORDER BY COALESCE(recency_at_ms, updated_at_ms, updated_at * 1000) DESC, id
+            ORDER BY COALESCE(chat.recency_at_ms, chat.updated_at_ms, chat.updated_at * 1000) DESC, chat.id
             """);
 
         var chats = new List<Chat>();
@@ -61,7 +65,8 @@ internal sealed class CodexStore(string home)
                 catalog.Add(id, timeline = new RolloutTimeline());
             var available = timeline.Update(query.Text(4), () => processes.HasActivity(id));
             var status = StatusLabel(id, timeline, ReadGoal(goalQuery, id), available, processes);
-            chats.Add(new Chat(id, title, string.IsNullOrEmpty(project) ? "Codex" : project, folder, query.Integer(3), status));
+            var parentTitle = query.Text(5).Length == 0 ? null : query.Text(6);
+            chats.Add(new Chat(id, title, string.IsNullOrEmpty(project) ? "Codex" : project, folder, query.Integer(3), status, parentTitle));
         }
 
         foreach (var id in catalog.Keys.Where(id => !currentIds.Contains(id)).ToArray())
@@ -74,27 +79,58 @@ internal sealed class CodexStore(string home)
         var start = since.ToUnixTimeMilliseconds();
         lock (catalog)
         {
-            var timelines = ids.ToDictionary(id => id, id => !replay && catalog.TryGetValue(id, out var timeline)
-                ? timeline.Follow(start)
-                : new RolloutTimeline(start), StringComparer.Ordinal);
-            return new Watch(this, timelines);
+            var entries = ids.ToDictionary(id => id, id => new WatchEntry(
+                !replay && catalog.TryGetValue(id, out var timeline) ? timeline.Follow(start) : new RolloutTimeline(start),
+                start), StringComparer.Ordinal);
+            return new Watch(this, entries);
         }
     }
 
-    internal sealed class Watch(CodexStore store, Dictionary<string, RolloutTimeline> timelines)
+    internal sealed class Watch(CodexStore store, Dictionary<string, WatchEntry> entries)
     {
-        public int Count => timelines.Count;
+        public int Count
+        {
+            get
+            {
+                lock (entries)
+                    return entries.Count;
+            }
+        }
+
+        public void Add(string id, DateTimeOffset since)
+        {
+            var start = since.ToUnixTimeMilliseconds();
+            lock (entries)
+                entries.TryAdd(id, new WatchEntry(new RolloutTimeline(start), start));
+        }
+
+        public void Remove(string id)
+        {
+            lock (entries)
+                entries.Remove(id);
+        }
+
+        public bool IsCurrent(ChatProgress progress)
+        {
+            lock (entries)
+                return entries.TryGetValue(progress.Id, out var entry) && ReferenceEquals(entry, progress.Entry);
+        }
 
         public IReadOnlyList<ChatProgress> Progress()
         {
+            KeyValuePair<string, WatchEntry>[] snapshot;
+            lock (entries)
+                snapshot = entries.ToArray();
+
             using var state = store.Open("state_5");
             using var goals = store.OpenGoals();
             using var processes = new CodexProcesses(Path.Combine(store.Home, "logs_2.sqlite"));
-            using var pathQuery = state.Prepare($"SELECT rollout_path FROM threads WHERE id = ?1 AND {ThreadScope}");
+            using var pathQuery = state.Prepare($"SELECT chat.rollout_path FROM threads AS chat WHERE chat.id = ?1 AND {ThreadScope}");
             using var goalQuery = goals?.Prepare(GoalSql);
-            var result = new List<ChatProgress>(timelines.Count);
-            foreach (var (id, timeline) in timelines)
+            var result = new List<ChatProgress>(snapshot.Length);
+            foreach (var (id, entry) in snapshot)
             {
+                var timeline = entry.Timeline;
                 pathQuery.Bind(1, id);
                 var allowed = pathQuery.Next();
                 var path = allowed ? pathQuery.Text(0) : "";
@@ -105,7 +141,7 @@ internal sealed class CodexStore(string home)
                 var available = timeline.Update(path, () => processes.HasActivity(id));
                 var latest = available ? timeline.Latest : null;
                 var status = StatusLabel(id, timeline, goal, available, processes);
-                result.Add(new ChatProgress(id, latest, goal, timeline.Completions(), status));
+                result.Add(new ChatProgress(id, latest, goal, timeline.Completions(), status, entry));
             }
             return result;
         }

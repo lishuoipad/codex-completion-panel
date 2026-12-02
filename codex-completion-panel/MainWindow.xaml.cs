@@ -11,12 +11,15 @@ namespace CompletionPanel;
 
 public partial class MainWindow : Window
 {
+    private const int ActivityLimit = 30;
+    private const string ResumeActivityVariable = "CODEX_COMPLETION_PANEL_RESUME_ACTIVITY";
     private readonly CodexStore store = new(CodexStore.DefaultHome);
     private readonly ObservableCollection<ChatRow> rows = new();
     private readonly Dictionary<string, ChatRow> byId = new(StringComparer.Ordinal);
     private readonly ObservableCollection<ActivityRow> activity = new();
     private readonly HashSet<string> selected = new(StringComparer.Ordinal);
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly SemaphoreSlim pollGate = new(1, 1);
     private readonly string settingsPath = Path.Combine(AppContext.BaseDirectory, "panel-settings.json");
     private readonly ICollectionView view;
     private readonly NotificationAudio audio;
@@ -24,13 +27,13 @@ public partial class MainWindow : Window
     private CodexStore.Watch? watch;
     private DateTimeOffset? resumeMonitoringFrom = (Application.Current as App)?.ResumeMonitoringFrom;
     private DateTimeOffset lastCatalogAttempt;
+    private DateTimeOffset? catalogUpdatedAt;
     private string musicPath = "";
     private string catalogError = "";
     private string monitorError = "";
     private string settingsError = "";
     private bool hasCatalog;
     private bool settingsDirty;
-    private bool reading;
     private bool starting;
     private bool startCancelled;
     private bool closing;
@@ -49,6 +52,7 @@ public partial class MainWindow : Window
         Chats.ItemsSource = view;
         Activity.ItemsSource = activity;
 
+        RestoreRecentActivity();
         LoadSettings();
         ready = true;
         SyncAudioOptions();
@@ -89,12 +93,18 @@ public partial class MainWindow : Window
 
     private async Task Poll(bool forceCatalog = false)
     {
-        if (reading || closing)
+        if (closing)
+            return;
+        // A manual refresh must read again even if a background poll was already running.
+        if (forceCatalog)
+            await pollGate.WaitAsync();
+        else if (!pollGate.Wait(0))
             return;
 
-        reading = true;
         try
         {
+            if (closing)
+                return;
             SaveSettings();
             if (forceCatalog || DateTimeOffset.UtcNow - lastCatalogAttempt >= TimeSpan.FromSeconds(12))
             {
@@ -106,6 +116,7 @@ public partial class MainWindow : Window
                     if (closing)
                         return;
                     UpdateCatalog(catalog);
+                    catalogUpdatedAt = DateTimeOffset.UtcNow;
                     hasCatalog = true;
                     catalogError = "";
                 }
@@ -127,7 +138,7 @@ public partial class MainWindow : Window
                     if (!closing && ReferenceEquals(current, monitor))
                     {
                         monitorError = "";
-                        ApplyProgress(current, progress);
+                        ApplyProgress(current, watching, progress);
                     }
                 }
                 catch (IOException exception)
@@ -145,7 +156,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            reading = false;
+            pollGate.Release();
             if (!closing)
                 UpdateControls();
         }
@@ -159,13 +170,14 @@ public partial class MainWindow : Window
             await StartMonitoring();
     }
 
-    private void StopMonitoring()
+    private void StopMonitoring(bool stopPlayback = true)
     {
         startCancelled = starting;
         monitor = null;
         watch = null;
         monitorError = "";
-        StopPlayback();
+        if (stopPlayback)
+            StopPlayback();
         UpdateControls();
     }
 
@@ -177,8 +189,8 @@ public partial class MainWindow : Window
 
     private string? SetPanelSelection(string? id, bool? value)
     {
-        if (monitor is not null || starting)
-            return "请先停止监控，再修改对话选择。";
+        if (starting)
+            return "正在开始监控，请稍后再修改对话选择。";
         if (id is null || value is null || !byId.TryGetValue(id, out var row) || !row.Available)
             return "这条对话已不可用。";
         row.Selected = value.Value;
@@ -245,9 +257,10 @@ public partial class MainWindow : Window
         hasCatalog, MonitorState.Text, monitor is not null, starting, MonitorButton.IsEnabled,
         MusicFileName.Text, AudioState.Text, PreviewButton.IsEnabled, pickingMusic, StopMusicButton.IsEnabled,
         Volume.Value, LoopMusic.IsChecked == true,
+        catalogUpdatedAt,
         string.Join("  ", new[] { monitorError, catalogError, settingsError }.Where(message => message.Length != 0)),
         rows.Where(row => row.Available).OrderByDescending(row => row.UpdatedAt)
-            .Select(row => new PanelChat(row.Id, row.Title, row.ProjectLine, row.Status, row.Running, row.Selected)).ToArray(),
+            .Select(row => new PanelChat(row.Id, row.Title, row.ProjectLine, row.Status, row.Running, row.Selected, row.IsSideChat)).ToArray(),
         activity.Select(item => new PanelActivity(item.Title, item.Detail)).ToArray());
 
     private async Task StartMonitoring(DateTimeOffset? resumeFrom = null)
@@ -274,9 +287,9 @@ public partial class MainWindow : Window
             if (closing || startCancelled)
                 return;
             watch = watching;
-            monitor = new CompletionMonitor(began, replay ? [] : baseline);
+            monitor = new CompletionMonitor(replay ? [] : baseline);
             monitorError = "";
-            ApplyProgress(monitor, baseline);
+            ApplyProgress(monitor, watching, baseline);
         }
         catch (IOException exception)
         {
@@ -289,10 +302,11 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ApplyProgress(CompletionMonitor current, IReadOnlyList<ChatProgress> progress)
+    private void ApplyProgress(CompletionMonitor current, CodexStore.Watch watching, IReadOnlyList<ChatProgress> progress)
     {
+        var activeProgress = progress.Where(watching.IsCurrent).ToArray();
         var runningChanged = false;
-        foreach (var item in progress)
+        foreach (var item in activeProgress)
         {
             if (!byId.TryGetValue(item.Id, out var row) || !row.Available)
                 continue;
@@ -305,14 +319,38 @@ public partial class MainWindow : Window
         if (runningChanged && OnlyRunning.IsChecked == true)
             RefreshFilter();
 
-        foreach (var completion in current.Observe(progress))
+        foreach (var completion in current.Observe(activeProgress))
         {
-            var title = byId.GetValueOrDefault(completion.ChatId)?.Title ?? completion.ChatId;
-            activity.Insert(0, new ActivityRow(title, $"{completion.Time.ToLocalTime():HH:mm:ss}  ·  {completion.Kind}"));
-            if (activity.Count > 30)
-                activity.RemoveAt(30);
+            if (!byId.TryGetValue(completion.ChatId, out var row) || !row.Available || !row.Selected)
+                continue;
+
+            row.ClearAfterCompletion();
+            activity.Insert(0, new ActivityRow(row.Title, $"{completion.Time.ToLocalTime():HH:mm:ss}  ·  {completion.Kind}"));
+            if (activity.Count > ActivityLimit)
+                activity.RemoveAt(ActivityLimit);
             EmptyActivity.Visibility = Visibility.Collapsed;
             audio.Notify(musicPath);
+        }
+    }
+
+    private void RestoreRecentActivity()
+    {
+        // A local upgrade can hand over the visible reminders without playing them again.
+        var saved = Environment.GetEnvironmentVariable(ResumeActivityVariable);
+        if (string.IsNullOrEmpty(saved))
+            return;
+        Environment.SetEnvironmentVariable(ResumeActivityVariable, null);
+        try
+        {
+            var records = JsonSerializer.Deserialize<PanelActivity[]>(saved, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            foreach (var item in (records ?? []).Take(ActivityLimit))
+                activity.Add(new ActivityRow(item.Title, item.Detail));
+            if (activity.Count > 0)
+                EmptyActivity.Visibility = Visibility.Collapsed;
+        }
+        catch (JsonException)
+        {
+            // An invalid handover does not prevent the monitor from starting.
         }
     }
 
@@ -330,7 +368,7 @@ public partial class MainWindow : Window
             }
 
             var row = new ChatRow(chat, selected.Contains(chat.Id));
-            row.PropertyChanged += RowChanged;
+            row.SelectionChanged += UpdateSelection;
             rows.Add(row);
             byId.Add(chat.Id, row);
         }
@@ -351,28 +389,35 @@ public partial class MainWindow : Window
             RefreshFilter();
     }
 
-    private void RowChanged(object? sender, PropertyChangedEventArgs e)
+    private void UpdateSelection(ChatRow row, bool afterCompletion)
     {
-        if (e.PropertyName != nameof(ChatRow.Selected) || sender is not ChatRow row)
-            return;
-
         if (row.Selected)
+        {
             selected.Add(row.Id);
+            if (row.Available)
+                watch?.Add(row.Id, DateTimeOffset.UtcNow);
+        }
         else
+        {
             selected.Remove(row.Id);
+            watch?.Remove(row.Id);
+        }
         settingsDirty = true;
+        SaveSettings();
         if (OnlySelected.IsChecked == true)
             RefreshFilter();
-        UpdateControls();
+        if (watch?.Count == 0)
+            StopMonitoring(stopPlayback: !afterCompletion);
+        else
+            UpdateControls();
     }
 
     private void UpdateControls()
     {
         var watching = monitor is not null;
         var available = rows.Count(row => row.Selected && row.Available);
-        var canSelect = !watching && !starting;
         foreach (var row in rows)
-            row.SetCanSelect(canSelect);
+            row.SetCanSelect(!starting);
 
         MonitorButton.Content = watching ? "停止监控" : "开始监控";
         MonitorButton.IsEnabled = watching || (!starting && available > 0 && File.Exists(musicPath));
@@ -391,13 +436,15 @@ public partial class MainWindow : Window
     private bool MatchesFilter(object item)
     {
         var row = (ChatRow)item;
-        if ((OnlySelected.IsChecked == true && !row.Selected) || (OnlyRunning.IsChecked == true && !row.Running))
+        if ((OnlySelected.IsChecked == true && !row.Selected) || (OnlyRunning.IsChecked == true && !row.Running) ||
+            (ShowSideChats.IsChecked != true && row.IsSideChat))
             return false;
 
         var term = Search.Text.Trim();
         return term.Length == 0 ||
             row.Title.Contains(term, StringComparison.OrdinalIgnoreCase) ||
             row.Folder.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+            row.ParentTitle?.Contains(term, StringComparison.OrdinalIgnoreCase) == true ||
             row.Id.Contains(term, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -570,11 +617,19 @@ internal sealed class ChatRow(Chat chat, bool selected) : INotifyPropertyChanged
     private bool selected = selected;
 
     public event PropertyChangedEventHandler? PropertyChanged;
+    public event Action<ChatRow, bool>? SelectionChanged;
     public string Id => chat.Id;
     public string Title => chat.Title;
     public string Folder => chat.Folder;
     public long UpdatedAt => chat.UpdatedAt;
-    public string ProjectLine => $"{chat.Project}  ·  {chat.Updated}";
+    public string? ParentTitle => chat.ParentTitle;
+    public bool IsSideChat => ParentTitle is not null;
+    public string ProjectLine => ParentTitle switch
+    {
+        null => $"{chat.Project}  ·  {chat.Updated}",
+        "" => $"{chat.Project}  ·  侧边对话  ·  {chat.Updated}",
+        var parent => $"{chat.Project}  ·  侧边对话  ·  {parent}  ·  {chat.Updated}"
+    };
     public string Status => chat.Status;
     public bool Running => Status is "回合进行中" or "目标执行中";
     public bool CanSelect { get; private set; } = true;
@@ -583,13 +638,18 @@ internal sealed class ChatRow(Chat chat, bool selected) : INotifyPropertyChanged
     public bool Selected
     {
         get => selected;
-        set
-        {
-            if (selected == value)
-                return;
-            selected = value;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Selected)));
-        }
+        set => SetSelected(value, afterCompletion: false);
+    }
+
+    public void ClearAfterCompletion() => SetSelected(false, afterCompletion: true);
+
+    private void SetSelected(bool value, bool afterCompletion)
+    {
+        if (selected == value)
+            return;
+        selected = value;
+        SelectionChanged?.Invoke(this, afterCompletion);
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Selected)));
     }
 
     public bool Update(Chat value)

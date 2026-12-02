@@ -2,7 +2,7 @@ namespace CompletionPanel;
 
 internal sealed record Completion(string ChatId, string Kind, DateTimeOffset Time);
 
-internal sealed class CompletionMonitor(DateTimeOffset startedAt, IReadOnlyList<ChatProgress> baseline)
+internal sealed class CompletionMonitor(IReadOnlyList<ChatProgress> baseline)
 {
     private readonly HashSet<(string Chat, string Turn)> seenTurns = baseline
         .SelectMany(chat => chat.Completed.Select(turn => (chat.Id, turn.Id))).ToHashSet();
@@ -16,7 +16,7 @@ internal sealed class CompletionMonitor(DateTimeOffset startedAt, IReadOnlyList<
         {
             var goal = chat.Goal;
             if (goal?.Complete == true &&
-                goal.UpdatedAt >= startedAt.ToUnixTimeMilliseconds() &&
+                goal.UpdatedAt >= chat.Entry.Since &&
                 !(chat.Latest is { Status: "inProgress" } latest &&
                     latest.StartedAt >= goal.CreatedAt && latest.StartedAt <= goal.UpdatedAt) &&
                 seenGoals.Add((chat.Id, goal.Id)))
@@ -31,7 +31,7 @@ internal sealed class CompletionMonitor(DateTimeOffset startedAt, IReadOnlyList<
 
                 var belongsToGoal = goal is not null && turn.CompletedAt >= goal.CreatedAt &&
                     (!goal.Complete || turn.StartedAt <= goal.UpdatedAt);
-                if (!belongsToGoal && turn.CompletedAt >= startedAt.ToUnixTimeMilliseconds())
+                if (!belongsToGoal && turn.CompletedAt >= chat.Entry.Since)
                     completions.Add(new(chat.Id, "回合完成", DateTimeOffset.FromUnixTimeMilliseconds(turn.CompletedAt)));
             }
         }

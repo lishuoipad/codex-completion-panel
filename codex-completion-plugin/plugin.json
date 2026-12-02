@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "codex-completion-panel",
-  "version": "1.0.1",
+  "version": "1.0.3",
   "description": "在 Codex 对话旁监控本机对话，并在完成时播放所选音乐。",
   "extensions": {
     "com.openai": {

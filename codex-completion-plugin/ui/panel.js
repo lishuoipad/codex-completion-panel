@@ -1,12 +1,16 @@
 const byId = id => document.getElementById(id);
 const controls = Object.fromEntries(
-  ["monitorToggle", "monitorStatus", "refresh", "search", "onlySelected", "onlyRunning",
+  ["monitorToggle", "monitorStatus", "refresh", "search", "onlySelected", "onlyRunning", "showSideChats",
     "chatList", "emptyChats", "chooseMusic", "preview", "stopMusic", "volume", "volumeValue",
     "loop", "musicName", "audioState", "activity", "emptyActivity", "feedback"]
     .map(id => [id, byId(id)])
 );
 const host = window.parent;
 const masthead = document.querySelector(".masthead");
+const panelVersion = document.documentElement.dataset.panelVersion;
+const timeFormat = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+});
 const pending = new Map();
 let nextId = 0;
 let origin = "*";
@@ -14,6 +18,8 @@ let invoke;
 let snapshot;
 let sourceError = "";
 let mutating = false;
+let refreshing = false;
+let pendingSelection;
 let polling = false;
 let closed = false;
 let timer;
@@ -61,7 +67,7 @@ async function connect() {
   if (host === window) throw new Error("请在 Codex 的完工提醒侧栏中打开。");
   try {
     await request("ui/initialize", {
-      appInfo: { name: "codex-completion-panel", version: "1.0.1" },
+      appInfo: { name: "codex-completion-panel", version: panelVersion },
       appCapabilities: {},
       protocolVersion: "2026-01-26"
     }, 2400);
@@ -82,7 +88,11 @@ async function update(method, values = {}) {
   const read = method === "state";
   if (closed || !invoke || mutating || (read && polling)) return;
   if (read) polling = true;
-  else mutating = true;
+  else {
+    mutating = true;
+    refreshing = method === "refresh";
+    pendingSelection = method === "select" ? values : undefined;
+  }
   const current = ++sequence;
   render();
   try {
@@ -92,25 +102,31 @@ async function update(method, values = {}) {
     applied = current;
     if (result._meta?.snapshot) snapshot = result._meta.snapshot;
     sourceError = result._meta?.error || (result.isError ? result.content?.[0]?.text : "") || "";
-    if (!snapshot && !sourceError) sourceError = "没有收到本机状态，请刷新。";
+    if (!result._meta?.snapshot && !sourceError && (pendingSelection || !snapshot)) {
+      sourceError = pendingSelection ? "未收到勾选结果，请刷新后再试。" : "没有收到本机状态，请刷新。";
+    }
   } catch (error) {
     if (current >= applied) sourceError = error.message;
   } finally {
     if (read) polling = false;
-    else mutating = false;
+    else {
+      mutating = false;
+      refreshing = false;
+      pendingSelection = undefined;
+    }
     render();
   }
 }
 
 function render() {
   const state = snapshot;
-  const locked = !state?.ready || state.monitoring || state.starting || mutating;
+  const locked = !state?.ready || state.starting || mutating;
   const on = Boolean(state?.monitoring);
   masthead.classList.toggle("on", on);
-  controls.monitorStatus.lastElementChild.textContent = state?.monitorStatus || "正在连接本机";
   controls.monitorToggle.textContent = on ? "停止监控" : "开始监控";
   controls.monitorToggle.disabled = mutating || !state || state.starting || (!on && !state.canStart);
   controls.refresh.disabled = mutating;
+  controls.refresh.textContent = refreshing ? "刷新中…" : "↻ 刷新";
   controls.chooseMusic.disabled = !state || mutating || state.pickingMusic;
   controls.preview.disabled = !state?.hasMusic || mutating;
   controls.stopMusic.disabled = !state?.playing || mutating;
@@ -126,8 +142,16 @@ function render() {
   controls.loop.checked = Boolean(state?.loop);
   const error = sourceError || state?.sourceError;
   controls.feedback.classList.toggle("error", Boolean(error));
-  controls.feedback.textContent = error || (on ? "关闭侧栏后仍会继续监控。" : state?.ready ? "" : "正在连接本机提醒程序…");
-  renderChats(state?.chats ?? [], locked, Boolean(state?.ready));
+  const lastUpdate = state?.catalogUpdatedAt
+    ? "对话更新于 " + timeFormat.format(new Date(state.catalogUpdatedAt))
+    : "";
+  controls.feedback.textContent = error || (!state?.ready ? "正在连接本机提醒程序…" :
+    [lastUpdate, on ? "关闭侧栏后仍会继续监控。" : "", "v" + panelVersion].filter(Boolean).join(" · "));
+  const hiddenSelected = renderChats(state?.chats ?? [], locked, Boolean(state?.ready));
+  const status = state?.monitorStatus || "正在连接本机";
+  const monitorStatus = hiddenSelected ? status + " · " + hiddenSelected + " 个被筛选隐藏" : status;
+  const statusLabel = controls.monitorStatus.lastElementChild;
+  if (statusLabel.textContent !== monitorStatus) statusLabel.textContent = monitorStatus;
   renderActivity(state?.activity ?? [], on);
 }
 
@@ -136,39 +160,52 @@ function renderChats(chats, locked, ready) {
   const filtered = chats.filter(row =>
     (!controls.onlySelected.checked || row.selected) &&
     (!controls.onlyRunning.checked || row.running) &&
+    (controls.showSideChats.checked || !row.isSideChat) &&
     (!term || [row.title, row.projectLine, row.id].some(value => value.toLocaleLowerCase().includes(term)))
   );
-  const key = JSON.stringify([locked, filtered]);
+  const key = JSON.stringify([locked, filtered, pendingSelection]);
   if (key !== chatKey) {
     chatKey = key;
-    const focused = document.activeElement?.dataset?.chatId;
-    const fragment = document.createDocumentFragment();
-    for (const row of filtered) {
-      const label = element("label", "chat-row");
-      const check = document.createElement("input");
-      check.type = "checkbox";
-      check.checked = row.selected;
-      check.disabled = locked;
-      check.dataset.chatId = row.id;
-      check.setAttribute("aria-label", row.title);
-      const copy = element("span", "chat-data");
-      const title = element("span", "chat-title", row.title);
-      title.title = row.title;
-      const project = element("span", "chat-project", row.projectLine);
-      const tone = row.running ? " running" : row.status === "回合失败" ? " failed" : row.status === "目标受阻" ? " blocked" : "";
-      copy.append(title, project);
-      label.append(check, copy, element("span", "badge" + tone, row.status));
-      fragment.append(label);
+    const list = controls.chatList;
+    const visible = new Set(filtered.map(row => row.id));
+    const retained = new Map();
+    for (const label of Array.from(list.children)) {
+      if (visible.has(label.dataset.chatId)) retained.set(label.dataset.chatId, label);
+      else label.remove();
     }
-    controls.chatList.replaceChildren(fragment);
-    if (focused && !locked) {
-      Array.from(controls.chatList.querySelectorAll("input")).find(input => input.dataset.chatId === focused)?.focus({ preventScroll: true });
+    for (const [index, row] of filtered.entries()) {
+      const label = retained.get(row.id) || createChatRow(row.id);
+      const [check, copy, badge] = label.children;
+      const [title, project] = copy.children;
+      check.checked = pendingSelection?.id === row.id ? pendingSelection.selected : row.selected;
+      check.disabled = locked;
+      check.setAttribute("aria-label", row.title);
+      title.textContent = row.title;
+      title.title = row.title;
+      project.textContent = row.projectLine;
+      const tone = row.running ? " running" : row.status === "回合失败" ? " failed" : row.status === "目标受阻" ? " blocked" : "";
+      badge.className = "badge" + tone;
+      badge.textContent = row.status;
+      if (list.children[index] !== label) list.insertBefore(label, list.children[index] || null);
     }
   }
   controls.emptyChats.hidden = filtered.length > 0;
   controls.emptyChats.textContent = ready
     ? chats.length ? "没有符合条件的对话" : "暂无本机对话"
     : sourceError ? "本机对话暂时无法读取" : "正在读取本机对话…";
+  return chats.filter(row => row.selected).length - filtered.filter(row => row.selected).length;
+}
+
+function createChatRow(id) {
+  const label = element("label", "chat-row");
+  const check = document.createElement("input");
+  const copy = element("span", "chat-data");
+  label.dataset.chatId = id;
+  check.type = "checkbox";
+  check.dataset.chatId = id;
+  copy.append(element("span", "chat-title"), element("span", "chat-project"));
+  label.append(check, copy, element("span", "badge"));
+  return label;
 }
 
 function renderActivity(items, on) {
@@ -202,6 +239,7 @@ controls.refresh.addEventListener("click", async () => {
 controls.search.addEventListener("input", render);
 controls.onlySelected.addEventListener("change", render);
 controls.onlyRunning.addEventListener("change", render);
+controls.showSideChats.addEventListener("change", render);
 controls.chatList.addEventListener("change", event => {
   const input = event.target;
   if (input instanceof HTMLInputElement && input.dataset.chatId) {

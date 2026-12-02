@@ -11,8 +11,8 @@ internal sealed record PanelResponse(PanelSnapshot? Snapshot, string? Error = nu
 internal sealed record PanelSnapshot(
     bool Ready, string MonitorStatus, bool Monitoring, bool Starting, bool CanStart,
     string MusicName, string AudioStatus, bool HasMusic, bool PickingMusic, bool Playing, double Volume, bool Loop,
-    string SourceError, PanelChat[] Chats, PanelActivity[] Activity);
-internal sealed record PanelChat(string Id, string Title, string ProjectLine, string Status, bool Running, bool Selected);
+    DateTimeOffset? CatalogUpdatedAt, string SourceError, PanelChat[] Chats, PanelActivity[] Activity);
+internal sealed record PanelChat(string Id, string Title, string ProjectLine, string Status, bool Running, bool Selected, bool IsSideChat);
 internal sealed record PanelActivity(string Title, string Detail);
 
 internal static class PanelBridge

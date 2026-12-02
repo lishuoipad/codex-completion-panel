@@ -2,9 +2,13 @@ import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { desktop } from "./desktop.mjs";
 
-const resourceUri = "ui://codex-completion-panel/dashboard.html";
 const mimeType = "text/html;profile=mcp-app";
 const manifest = JSON.parse(readFileSync(new URL("./plugin.json", import.meta.url), "utf8"));
+const resourceUri = `ui://${manifest.name}/v${manifest.version}/dashboard.html`;
+const previousResourceUris = [
+  `ui://${manifest.name}/dashboard.html`,
+  `ui://${manifest.name}/v1.0.2/dashboard.html`
+];
 const panelOnly = { ui: { visibility: ["app"] } };
 const commands = ["refresh", "select", "music", "volume", "loop", "preview", "silence", "start", "stop"];
 const tools = [
@@ -64,8 +68,8 @@ async function dispatch(method, params = {}) {
     case "resources/templates/list": return { resourceTemplates: [] };
     case "prompts/list": return { prompts: [] };
     case "resources/read":
-      if (params.uri !== resourceUri) throw rpcError(-32002, "Resource not found");
-      return { contents: [{ ...resource, text: panelHtml(), _meta: { ui: { prefersBorder: false } } }] };
+      if (params.uri !== resourceUri && !previousResourceUris.includes(params.uri)) throw rpcError(-32002, "Resource not found");
+      return { contents: [{ ...resource, uri: params.uri, text: panelHtml(), _meta: { ui: { prefersBorder: false } } }] };
     case "tools/call": return call(params.name, params.arguments);
     default: throw rpcError(-32601, "Method not found");
   }
@@ -108,6 +112,7 @@ function panelHtml() {
   const read = name => readFileSync(new URL("./ui/" + name, import.meta.url), "utf8");
   const art = readFileSync(new URL("./ui/Vinyl-Amber.jpg", import.meta.url)).toString("base64");
   return read("panel.html")
+    .replace("{{panelVersion}}", manifest.version)
     .replace("/* stylesheet */", () => read("panel.css"))
     .replace("/* script */", () => read("panel.js").replace(/<\/script/gi, "<\\/script"))
     .replace("{{vinyl}}", "data:image/jpeg;base64," + art);
