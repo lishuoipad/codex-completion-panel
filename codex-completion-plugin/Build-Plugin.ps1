@@ -31,7 +31,7 @@ foreach ($directory in @($marketplace, $ui, $binary)) {
     [void][IO.Directory]::CreateDirectory($directory)
 }
 
-foreach ($file in @('plugin.json', 'mcp.json', 'server.mjs', 'desktop.mjs')) {
+foreach ($file in @('plugin.json', 'mcp.json', 'server.mjs', 'desktop.mjs', 'local-panel.mjs')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination (Join-Path $plugin $file)
 }
 foreach ($file in @('panel.html', 'panel.css', 'panel.js')) {

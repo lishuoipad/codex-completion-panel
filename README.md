@@ -22,6 +22,18 @@ codex plugin add codex-completion-panel@completion-panel-local
 
 重新打开 Codex，在新的本机对话中输入 `@完工提醒 打开完工提醒面板`。选好对话和音乐后，点击「开始监控」。
 
+## 插件只显示文字时
+
+如果 Codex 收到了插件的文字回执，但侧栏没有显示面板，请从仓库根目录运行已构建包里的本机入口。
+
+```powershell
+node ./.output/marketplace/plugins/codex-completion-panel/local-panel.mjs
+```
+
+在 Codex 内置浏览器打开命令输出的地址。入口仅监听本机，使用时请保留 PowerShell 窗口。按 Ctrl+C 关闭入口，已启动的监控仍由 Windows 后台处理。
+
+## 独立桌面程序
+
 同一安装包内也包含独立桌面程序，可直接启动：
 
 ```powershell

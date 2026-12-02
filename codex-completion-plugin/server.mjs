@@ -7,7 +7,8 @@ const manifest = JSON.parse(readFileSync(new URL("./plugin.json", import.meta.ur
 const resourceUri = `ui://${manifest.name}/v${manifest.version}/dashboard.html`;
 const previousResourceUris = [
   `ui://${manifest.name}/dashboard.html`,
-  `ui://${manifest.name}/v1.0.2/dashboard.html`
+  `ui://${manifest.name}/v1.0.2/dashboard.html`,
+  `ui://${manifest.name}/v1.0.3/dashboard.html`
 ];
 const panelOnly = { ui: { visibility: ["app"] } };
 const commands = ["refresh", "select", "music", "volume", "loop", "preview", "silence", "start", "stop"];
